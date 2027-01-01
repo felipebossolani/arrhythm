@@ -8,7 +8,7 @@ import { LANGUAGES, choose, number, recall, speak, store, t } from './words.js'
 const $ = id => document.getElementById(id)
 const HOME = 'https://felipebossolani.github.io/arrhythm/', SITE = 'felipebossolani.github.io/arrhythm'
 const PIECES = ['Sinus Rush', 'Bedside', 'Ward at Night']
-const LONGEST = 20 * 60
+const LONGEST = 10 * 60
 const calm = matchMedia('(prefers-reduced-motion: reduce)')
 
 const strip = new Strip($('strip'), { still: calm.matches })

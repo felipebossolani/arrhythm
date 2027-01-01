@@ -13,8 +13,8 @@ const browser = await playwright[kind].launch(kind === 'chromium' ? { args: ['--
 const PHONE = { viewport: { width: 360, height: 740 }, hasTouch: true, ...(kind === 'firefox' ? {} : { isMobile: true }) }
 
 /** A WAV file with a beat every `gap` seconds and words no server may ever see. */
-function wav(seconds, gap, channels = 2, marker = 'SECRETSONG') {
-  const rate = 44100, n = Math.floor(seconds * rate), data = Buffer.alloc(n * channels * 2)
+function wav(seconds, gap, channels = 2, marker = 'SECRETSONG', rate = 44100) {
+  const n = Math.floor(seconds * rate), data = Buffer.alloc(n * channels * 2)
   for (let b = 0.25; gap && b < seconds - 0.3; b += gap) for (let i = 0; i < 0.2 * rate; i++) {
     const v = Math.round(Math.sin(i / rate * 2 * Math.PI * (50 + 100 * Math.exp(-i / rate * 40))) * Math.exp(-i / rate * 12) * 26000), at = Math.round(b * rate) + i
     if (at < n) for (let c = 0; c < channels; c++) data.writeInt16LE(v, (at * channels + c) * 2)
@@ -107,6 +107,15 @@ const checks = {
     await give(page, Buffer.from('this is not music at all'), 'notes.mp3')
     await page.waitForFunction(() => /cannot read/.test(document.getElementById('message').textContent))
     assert.equal(await page.evaluate(() => document.body.dataset.stage), 'idle')
+    await close()
+  },
+  async Should_RefuseTheFile_When_ItRunsPastTenMinutes() {
+    const { page, problems, close } = await open()
+    await give(page, wav(601, 0, 1, '', 8000))
+    await page.waitForFunction(() => /past 10 minutes/.test(document.getElementById('message').textContent))
+    assert.equal(await page.evaluate(() => document.body.dataset.stage), 'idle')
+    await give(page, wav(599, 0.5, 1, '', 8000)); await until(page, 'play')
+    assert.deepEqual(problems, [])
     await close()
   },
   async Should_TellTheTruth_When_ThereIsLittleToMeasure() {

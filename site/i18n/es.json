@@ -11,7 +11,7 @@
   "drop": "Ya puedes soltar.",
   "reading": "Tomando el pulso",
   "errorDecode": "Este navegador no puede leer ese archivo. MP3, M4A y WAV suelen funcionar.",
-  "errorLong": "Esa pasa de 20 minutos. Trae una sola canción.",
+  "errorLong": "Esa pasa de 10 minutos. Trae una sola canción.",
   "errorEngine": "El aparato no arrancó. Recarga la página.",
   "pause": "Pausar",
   "play": "Reproducir",

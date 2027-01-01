@@ -11,7 +11,7 @@
   "drop": "Let go.",
   "reading": "Taking the pulse",
   "errorDecode": "This browser cannot read that file. MP3, M4A and WAV usually work.",
-  "errorLong": "That one runs past 20 minutes. Bring a single song.",
+  "errorLong": "That one runs past 10 minutes. Bring a single song.",
   "errorEngine": "The machine did not start. Reload the page.",
   "pause": "Pause",
   "play": "Play",

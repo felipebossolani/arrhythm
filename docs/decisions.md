@@ -19,7 +19,7 @@
 - MP4 where the browser can encode it, WebM where it cannot, with a warning that WhatsApp and X may refuse it.
 
 **Page**
-- Files up to 20 minutes, to fit in a phone's memory.
+- Files up to 10 minutes: one song, not a set, and small enough to fit in a phone's memory.
 - A content security policy forbids the page to talk to any other site, and a test watches every request.
 - B612 was drawn for aircraft cockpits. It reads like an instrument, and its license is open.
 - The compiled engine is committed, so the site can be served without a Blood toolchain. CI compiles it again.
