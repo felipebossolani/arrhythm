@@ -1,5 +1,5 @@
 #!/bin/sh
-# Compile the Blood engine to site/arrhythm.wasm. Needs Blood 0.0.29, clang 16+ and wasm-ld.
+# Compile the Blood engine to site/arrhythm.wasm. Needs Blood 0.0.30, clang 16+ and wasm-ld.
 set -eu
 cd "$(dirname "$0")/.."
 blood="${BLOOD:-blood}"

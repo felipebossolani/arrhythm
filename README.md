@@ -30,7 +30,7 @@ The rate of real music is often ambiguous: 87 and 174 can be the same song. Half
 
 ## Build
 
-Blood 0.0.29, clang 16 or later with `wasm-ld`, and Node 22.
+Blood 0.0.30, clang 16 or later with `wasm-ld`, and Node 22.
 
 ```sh
 npm ci
