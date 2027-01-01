@@ -1,0 +1,79 @@
+/// Turns sound into a table of band powers, one row every 10 milliseconds.
+///
+/// Both channels go through a single transform (left as the real part, right as the imaginary
+/// part), so what is measured is the power of the two together. A song mixed out of phase does not
+/// cancel itself out, and a mono file is only a song whose channels agree.
+namespace arrhythm.listen
+
+/// Input samples per second.
+pub const RATE: u64 = 44100
+/// Samples between two rows.
+pub const HOP: u64 = 441
+/// Input samples needed on each side of the centre of a row.
+pub const REACH: u64 = 1032
+/// Bands per row.
+pub const BANDS: u64 = 24
+/// The first bands, up to about 150 Hz.
+pub const BASS: u64 = 5
+
+const SIZE: u64 = 1024
+const EDGES: [u64; 25] = [
+    1u64, 2u64, 3u64, 4u64, 5u64, 7u64, 9u64, 12u64, 15u64, 19u64, 24u64, 30u64, 38u64,
+    48u64, 60u64, 76u64, 96u64, 120u64, 152u64, 192u64, 240u64, 300u64, 360u64, 420u64, 480u64,
+]
+
+/// The centre of a band, in Hz.
+pub fn centre(band: u64) -> f32 {
+    let lo = EDGES[band]
+    let hi = EDGES[band + 1]
+    (lo + hi - 1).to_f32() * 0.5f32 * 21.533f32
+}
+
+/// Fill `rows` with `rows.len() / BANDS` rows. The centre of row `i` is sample `REACH + i * HOP`,
+/// so the caller hands over `REACH` samples of context on both sides, zeros where there is no song.
+pub fn rows(left: [f32], right: [f32], mut out: [f32]) -> u32 {
+    let count = out.len() / BANDS
+    if count == 0 { return 0 }
+    if left.len() != right.len() || left.len() < (count - 1) * HOP + 2 * REACH { return 0 }
+    let plan = arrhythm.fft.Plan.new(SIZE)
+    let window: Vec<f32> = Vec.filled<f32>(SIZE, 0.0f32)
+    let sum: f64 = 0.0
+    for i: u64 in 0..SIZE {
+        let w = 0.5 - 0.5 * std.f64.cos(std.f64.TAU * (i.to_f64() + 0.5) / SIZE.to_f64())
+        window[i] = w.to_f32()
+        sum = sum + w
+    }
+    // A full-scale sine in both channels reads as a power of 1.
+    let scale = (1.0 / (sum * sum)).to_f32()
+    let re: Vec<f32> = Vec.filled<f32>(SIZE, 0.0f32)
+    let im: Vec<f32> = Vec.filled<f32>(SIZE, 0.0f32)
+    for row: u64 in 0..count {
+        let from = row * HOP + REACH - SIZE
+        halve(left[from - 3..from + 2 * SIZE + 4], window, mut re)
+        halve(right[from - 3..from + 2 * SIZE + 4], window, mut im)
+        arrhythm.fft.run(plan, mut re, mut im)
+        for b: u64 in 0..BANDS {
+            let power: f32 = 0.0
+            for k: u64 in EDGES[b]..EDGES[b + 1] {
+                let m = SIZE - k
+                power = power + re[k] * re[k] + im[k] * im[k] + re[m] * re[m] + im[m] * im[m]
+            }
+            let value = power * scale
+            // Damaged files can decode to infinities. They count as silence.
+            out[row * BANDS + b] = if std.f32.is_finite(value) { value } else { 0.0f32 }
+        }
+    }
+    count.to_u32()
+}
+
+/// Half the sample rate with a small half-band filter, windowed on the way.
+@inline
+priv fn halve(x: [f32], window: [f32], mut out: [f32]) {
+    let i: u64 = 0
+    while i < SIZE {
+        let c = i * 2
+        let v = 0.5f32 * x[c + 3] + 0.28125f32 * (x[c + 2] + x[c + 4]) - 0.03125f32 * (x[c] + x[c + 6])
+        out[i] = v * window[i]
+        i = i + 1
+    }
+}

@@ -1,0 +1,490 @@
+/// Three original pieces, played note by note into memory. Nothing here is sampled.
+///
+///   0  "Sinus Rush"  drum and bass at 174, with a drop
+///   1  "Bedside"     a slow piano that hesitates, stops, and goes on
+///   2  "Ward at Night"  a drone with no beat to find
+namespace arrhythm.pieces
+
+const RATE: f32 = 44100.0
+
+pub fn seconds(which: u32) -> f32 {
+    if which == 0 { 52.0 } else if which == 1 { 54.0 } else { 44.0 }
+}
+
+struct Mix {
+    left: Vec<f32>
+    right: Vec<f32>
+    /// What goes to the room.
+    send: Vec<f32>
+}
+
+pub fn play(which: u32, mut left: [f32], mut right: [f32]) -> u32 {
+    let n = std.num.min(left.len(), right.len())
+    let m = Mix { left: Vec.filled<f32>(n, 0.0f32), right: Vec.filled<f32>(n, 0.0f32), send: Vec.filled<f32>(n, 0.0f32) }
+    if which == 0 {
+        rush(mut m)
+        room(mut m, 0.78, 0.35, 0.5)
+    } else if which == 1 {
+        bedside(mut m)
+        room(mut m, 0.74, 0.45, 0.55)
+    } else {
+        ward(mut m)
+        room(mut m, 0.9, 0.3, 0.9)
+    }
+    finish(mut m, if which == 0 { 1.25f32 } else { 1.0f32 }, if which == 0 { 0.89f32 } else if which == 1 { 0.7f32 } else { 0.5f32 })
+    for i: u64 in 0..n {
+        left[i] = m.left[i]
+        right[i] = m.right[i]
+    }
+    n.to_u32()
+}
+
+@inline
+priv fn note(midi: f32) -> f32 { 440.0f32 * std.f32.exp2((midi - 69.0f32) / 12.0f32) }
+
+@inline
+priv fn sample(t: f32) -> u64 { (std.f32.max(t, 0.0f32) * RATE + 0.5f32).to_u64() }
+
+@overflow(wrap)
+priv fn noise(mut seed: u32) -> f32 {
+    seed = seed ^ (seed << 13)
+    seed = seed ^ (seed >> 17)
+    seed = seed ^ (seed << 5)
+    seed.to_f32() / 2147483648.0f32 - 1.0f32
+}
+
+@inline
+priv fn put(mut m: Mix, i: u64, v: f32, pan: f32, wet: f32) {
+    m.left[i] = m.left[i] + v * (1.0f32 - std.f32.max(pan, 0.0f32))
+    m.right[i] = m.right[i] + v * (1.0f32 + std.f32.min(pan, 0.0f32))
+    m.send[i] = m.send[i] + v * wet
+}
+
+/// A sine that dies away: the building block of strings, bells and drums.
+priv fn ring(mut m: Mix, at: f32, length: f32, hz: f32, decay: f32, gain: f32, pan: f32, wet: f32, rise: f32) {
+    if hz > 16000.0f32 { return }
+    let from = sample(at)
+    let n = std.num.min(sample(length), if m.left.len() > from { m.left.len() - from } else { 0u64 })
+    let w = std.f64.TAU * hz.to_f64() / 44100.0
+    let r = std.f64.exp(-(decay.to_f64()) / 44100.0)
+    let a = 2.0 * r * std.f64.cos(w)
+    let b = r * r
+    let y1: f64 = 0.0
+    let y2: f64 = -std.f64.sin(w) / r
+    let up = 1.0f32 / std.f32.max(rise * RATE, 1.0f32)
+    let release = 1.0f32 / (0.03f32 * RATE)
+    for i: u64 in 0..n {
+        let y = a * y1 - b * y2
+        y2 = y1
+        y1 = y
+        let env = std.f32.min(std.f32.min(i.to_f32() * up, 1.0f32), (n - i).to_f32() * release)
+        put(mut m, from + i, y.to_f32() * gain * env, pan, wet)
+    }
+}
+
+/// A band-limited saw step: the naive ramp with its corner rounded off.
+@inline
+priv fn saw(mut phase: f32, step: f32) -> f32 {
+    phase = phase + step
+    if phase >= 1.0f32 { phase = phase - 1.0f32 }
+    let v = 2.0f32 * phase - 1.0f32
+    if phase < step {
+        let t = phase / step
+        v - (t + t - t * t - 1.0f32)
+    } else if phase > 1.0f32 - step {
+        let t = (phase - 1.0f32) / step
+        v - (t * t + t + t + 1.0f32)
+    } else {
+        v
+    }
+}
+
+// ---------------------------------------------------------------- drums
+
+priv fn kick(mut m: Mix, at: f32, gain: f32) {
+    let from = sample(at)
+    let turn: f32 = 0.0
+    let seed: u32 = 9
+    for i: u64 in 0..sample(0.26) {
+        if from + i >= m.left.len() { return }
+        let t = i.to_f32() / RATE
+        turn = turn + (47.0f32 + 190.0f32 * std.f32.exp(-t * 48.0f32)) / RATE
+        let body = std.f32.sin(turn * std.f32.TAU) * std.f32.exp(-t * 8.0f32)
+        let tick = noise(mut seed) * std.f32.exp(-t * 420.0f32) * 0.3f32
+        let env = std.f32.min((0.26f32 - t) * 40.0f32, 1.0f32)
+        put(mut m, from + i, (std.f32.tanh(body * 1.7f32) * 0.85f32 + tick) * gain * env, 0.0, 0.02)
+    }
+}
+
+priv fn snare(mut m: Mix, at: f32, gain: f32) {
+    ring(mut m, at, 0.2, 188.0, 26.0, gain * 0.55f32, 0.0, 0.1, 0.0005)
+    ring(mut m, at, 0.12, 331.0, 38.0, gain * 0.3f32, 0.0, 0.1, 0.0005)
+    let from = sample(at)
+    let seed: u32 = 1234
+    let low: f32 = 0.0
+    for i: u64 in 0..sample(0.24) {
+        if from + i >= m.left.len() { return }
+        let t = i.to_f32() / RATE
+        let x = noise(mut seed)
+        low = low + (x - low) * 0.22f32
+        let env = (std.f32.exp(-t * 19.0f32) * 0.8f32 + std.f32.exp(-t * 90.0f32) * 0.5f32) * std.f32.min((0.24f32 - t) * 30.0f32, 1.0f32)
+        put(mut m, from + i, (x - low) * env * gain * 0.5f32, 0.05, 0.3)
+    }
+}
+
+priv fn hat(mut m: Mix, at: f32, gain: f32, decay: f32, pan: f32) {
+    let from = sample(at)
+    let length = std.f32.min(5.0f32 / decay, 0.4f32)
+    let seed: u32 = 555u32 + from.to_u32()
+    let a: f32 = 0.0
+    let b: f32 = 0.0
+    for i: u64 in 0..sample(length) {
+        if from + i >= m.left.len() { return }
+        let t = i.to_f32() / RATE
+        let x = noise(mut seed)
+        a = a + (x - a) * 0.7f32
+        b = b + (a - b) * 0.7f32
+        put(mut m, from + i, (x - b) * std.f32.exp(-t * decay) * std.f32.min((length - t) * 200.0f32, 1.0f32) * gain, pan, 0.06)
+    }
+}
+
+// ---------------------------------------------------------------- 0: Sinus Rush
+
+/// Two saws a little apart and a sine below them, through a filter that breathes.
+priv fn growl(mut m: Mix, at: f32, length: f32, midi: f32, gain: f32, open: f32) {
+    let from = sample(at)
+    let n = sample(length)
+    let hz = note(midi)
+    let p1: f32 = 0.1
+    let p2: f32 = 0.6
+    let p3: f32 = 0.35
+    let sub: f32 = 0.0
+    let lo: f32 = 0.0
+    let band: f32 = 0.0
+    for i: u64 in 0..n {
+        if from + i >= m.left.len() { return }
+        let t = i.to_f32() / RATE
+        let x = saw(mut p1, hz * 2.0f32 * 1.006f32 / RATE) + saw(mut p2, hz * 2.0f32 * 0.993f32 / RATE) + 0.6f32 * saw(mut p3, hz * 1.001f32 / RATE)
+        let cut = (180.0f32 + open * (0.55f32 + 0.45f32 * std.f32.sin(t * 17.0f32 - 1.2f32))) * 6.2832f32 / RATE
+        lo = lo + cut * band
+        band = band + cut * (x - lo - 0.8f32 * band)
+        sub = sub + hz / RATE
+        if sub >= 1.0f32 { sub = sub - 1.0f32 }
+        let env = std.f32.min(std.f32.min(t * 180.0f32, 1.0f32), (length - t) * 60.0f32)
+        let v = std.f32.tanh(lo * 1.1f32) * 0.4f32 + std.f32.sin(sub * std.f32.TAU) * 0.62f32
+        put(mut m, from + i, v * env * gain, 0.0, 0.0)
+    }
+}
+
+/// A wide chord: every note is a pair of saws per ear, softened.
+priv fn haze(mut m: Mix, at: f32, length: f32, notes: [f32], gain: f32, bright0: f32, bright1: f32) {
+    let from = sample(at)
+    let n = sample(length)
+    for k: u64 in 0..notes.len() {
+        let hz = note(notes[k])
+        let a: f32 = 0.13f32 * (k + 1).to_f32()
+        let b: f32 = 0.71f32 / (k + 1).to_f32()
+        let c: f32 = 0.37
+        let d: f32 = 0.9
+        let l1: f32 = 0.0
+        let l2: f32 = 0.0
+        let r1: f32 = 0.0
+        let r2: f32 = 0.0
+        for i: u64 in 0..n {
+            if from + i >= m.left.len() { break }
+            let t = i.to_f32() / RATE
+            let u = t / length
+            let cut = std.f32.min((bright0 + (bright1 - bright0) * u) * 6.2832f32 / RATE, 0.9f32)
+            let x = saw(mut a, hz * 1.004f32 / RATE) + saw(mut b, hz * 0.9965f32 / RATE)
+            let y = saw(mut c, hz * 1.0025f32 / RATE) + saw(mut d, hz * 0.995f32 / RATE)
+            l1 = l1 + (x - l1) * cut
+            l2 = l2 + (l1 - l2) * cut
+            r1 = r1 + (y - r1) * cut
+            r2 = r2 + (r1 - r2) * cut
+            let env = std.f32.min(std.f32.min(t * 6.0f32, 1.0f32), (length - t) * 8.0f32) * gain
+            m.left[from + i] = m.left[from + i] + l2 * env
+            m.right[from + i] = m.right[from + i] + r2 * env
+            m.send[from + i] = m.send[from + i] + (l2 + r2) * env * 0.25f32
+        }
+    }
+}
+
+priv fn pluck(mut m: Mix, at: f32, midi: f32, gain: f32, pan: f32) {
+    let hz = note(midi)
+    ring(mut m, at, 0.7, hz, 6.0, gain, pan, 0.5, 0.002)
+    ring(mut m, at, 0.5, hz * 2.0f32, 10.0, gain * 0.35f32, pan, 0.4, 0.002)
+    ring(mut m, at, 0.3, hz * 3.0f32, 16.0, gain * 0.22f32, pan, 0.3, 0.001)
+}
+
+priv fn rush(mut m: Mix) {
+    let beat = 60.0f32 / 174.0f32
+    let bar = beat * 4.0f32
+    let start: f32 = 0.35
+    // F minor: Fm9, Dbmaj7, Abmaj7, Eb.
+    let chords: [[f32; 4]; 4] = [
+        [53.0f32, 60.0f32, 63.0f32, 67.0f32]
+        [49.0f32, 60.0f32, 63.0f32, 65.0f32]
+        [56.0f32, 60.0f32, 63.0f32, 67.0f32]
+        [51.0f32, 58.0f32, 62.0f32, 67.0f32]
+    ]
+    let roots: [f32; 4] = [29.0f32, 25.0f32, 32.0f32, 27.0f32]
+    for k: u64 in 0..18 {
+        let at = start + bar * 2.0f32 * k.to_f32()
+        let drop = (k >= 4 && k < 12) || (k >= 14 && k < 18)
+        let c = chords[k % 4]
+        let rise = k == 2 || k == 3 || k == 12 || k == 13
+        haze(mut m, at, bar * 2.0f32, c, if drop { 0.03f32 } else { 0.05f32 }, if drop { 900.0f32 } else if rise { 900.0f32 } else { 500.0f32 }, if drop { 1100.0f32 } else if rise { 2600.0f32 } else { 900.0f32 })
+        // A small tune over the chords, different on the way back.
+        let tune: [f32; 6] = if k % 2 == 0 { [72.0f32, 75.0f32, 79.0f32, 77.0f32, 75.0f32, 70.0f32] } else { [72.0f32, 70.0f32, 67.0f32, 68.0f32, 70.0f32, 75.0f32] }
+        let when: [f32; 6] = [0.0f32, 1.5f32, 3.0f32, 4.0f32, 5.5f32, 6.5f32]
+        for j: u64 in 0..6 {
+            pluck(mut m, at + beat * when[j], tune[j], if drop { 0.075f32 } else { 0.11f32 }, if j % 2 == 0 { -0.35f32 } else { 0.35f32 })
+        }
+    }
+    for b: u64 in 0..36 {
+        let at = start + bar * b.to_f32()
+        let drop = (b >= 8 && b < 24) || b >= 28
+        let last = b == 7 || b == 27
+        for h: u64 in 0..8 {
+            let t = at + beat * 0.5f32 * h.to_f32()
+            let quiet = last && h >= 6
+            if !quiet {
+                let strong = if h % 2 == 0 { 1.0f32 } else { 0.7f32 }
+                if drop { hat(mut m, t, 0.17f32 * strong, if h % 4 == 3 { 22.0f32 } else { 75.0f32 }, 0.2) } else if b >= 2 { hat(mut m, t, 0.09f32 * strong, 80.0, 0.2) }
+            }
+        }
+        if drop {
+            kick(mut m, at, 0.95)
+            kick(mut m, at + beat * 2.5f32, 0.9)
+            snare(mut m, at + beat, 0.8)
+            snare(mut m, at + beat * 3.0f32, 0.8)
+            snare(mut m, at + beat * 1.75f32, 0.12)
+            snare(mut m, at + beat * 2.25f32, 0.15)
+            if b % 4 == 3 {
+                snare(mut m, at + beat * 3.5f32, 0.35)
+                snare(mut m, at + beat * 3.75f32, 0.45)
+            }
+            let root = roots[(b / 2) % 4]
+            let open = if b % 4 < 2 { 900.0f32 } else { 1700.0f32 }
+            growl(mut m, at + beat * 0.5f32, beat * 1.4f32, root + 12.0f32, 0.42, open)
+            growl(mut m, at + beat * 2.0f32, beat * 0.45f32, root + 12.0f32, 0.36, open * 1.4f32)
+            growl(mut m, at + beat * 3.0f32, beat * 0.9f32, if b % 2 == 1 { root + 15.0f32 } else { root + 12.0f32 }, 0.4, open)
+        } else {
+            // A soft tick keeps the pulse in the quiet parts.
+            if !last {
+                snare(mut m, at + beat, 0.16)
+                snare(mut m, at + beat * 3.0f32, 0.16)
+            } else {
+                for r: u64 in 0..6 { snare(mut m, at + beat * 0.5f32 * r.to_f32(), 0.08f32 + 0.06f32 * r.to_f32()) }
+            }
+        }
+    }
+    swell(mut m, start + bar * 6.0f32, bar * 1.85f32, 0.2)
+    swell(mut m, start + bar * 26.0f32, bar * 1.85f32, 0.2)
+    // The last bar ends on the one.
+    let end = start + bar * 36.0f32
+    kick(mut m, end, 0.95)
+    hat(mut m, end, 0.3, 9.0, 0.0)
+    growl(mut m, end, 0.7, 29.0, 0.4, 500.0)
+}
+
+/// Noise that climbs, to announce the drop.
+priv fn swell(mut m: Mix, at: f32, length: f32, gain: f32) {
+    let from = sample(at)
+    let n = sample(length)
+    let seed: u32 = 4242
+    let lo: f32 = 0.0
+    let band: f32 = 0.0
+    for i: u64 in 0..n {
+        if from + i >= m.left.len() { return }
+        let u = i.to_f32() / n.to_f32()
+        let cut = (400.0f32 + 5200.0f32 * u * u) * 6.2832f32 / RATE
+        lo = lo + cut * band
+        band = band + cut * (noise(mut seed) - lo - 0.5f32 * band)
+        put(mut m, from + i, band * gain * u * u * std.f32.min((n - i).to_f32() / 400.0f32, 1.0f32), 0.0, 0.3)
+    }
+}
+
+// ---------------------------------------------------------------- 1: Bedside
+
+/// A felt piano: partials slightly sharp of whole multiples, the high ones gone first.
+priv fn key(mut m: Mix, at: f32, midi: f32, force: f32, length: f32) {
+    let hz = note(midi)
+    let pan = (midi - 60.0f32) / 60.0f32
+    let slow = 0.55f32 + (midi - 36.0f32) * 0.022f32
+    for k: u64 in 1..8 {
+        let h = k.to_f32()
+        let sharp = std.f32.sqrt(1.0f32 + 0.0004f32 * h * h)
+        let weight = std.f32.exp(-(h - 1.0f32) * (0.95f32 - 0.35f32 * force)) * (if k == 2 { 0.8f32 } else { 1.0f32 })
+        ring(mut m, at, length, hz * h * sharp, slow * (0.7f32 + 0.5f32 * h), force * weight * 0.3f32, pan, 0.3, 0.004)
+    }
+    // The felt itself.
+    ring(mut m, at, 0.06, 110.0f32 + midi, 90.0, force * 0.16f32, pan, 0.1, 0.001)
+}
+
+priv fn bedside(mut m: Mix) {
+    // Beat lengths follow a hand, not a clock. D major.
+    let bass: [f32; 12] = [38.0f32, 35.0f32, 43.0f32, 45.0f32, 38.0f32, 42.0f32, 43.0f32, 45.0f32, 35.0f32, 43.0f32, 45.0f32, 38.0f32]
+    let inner: [[f32; 3]; 12] = [
+        [57.0f32, 61.0f32, 66.0f32]
+        [57.0f32, 62.0f32, 66.0f32]
+        [59.0f32, 62.0f32, 66.0f32]
+        [57.0f32, 62.0f32, 64.0f32]
+        [57.0f32, 61.0f32, 66.0f32]
+        [57.0f32, 61.0f32, 64.0f32]
+        [59.0f32, 62.0f32, 66.0f32]
+        [57.0f32, 61.0f32, 64.0f32]
+        [57.0f32, 62.0f32, 66.0f32]
+        [59.0f32, 62.0f32, 67.0f32]
+        [55.0f32, 61.0f32, 64.0f32]
+        [57.0f32, 62.0f32, 66.0f32]
+    ]
+    // One melody note per beat, 0 for none.
+    let tune: [[f32; 4]; 12] = [
+        [73.0f32, 0.0f32, 74.0f32, 69.0f32]
+        [71.0f32, 0.0f32, 0.0f32, 66.0f32]
+        [69.0f32, 71.0f32, 74.0f32, 73.0f32]
+        [71.0f32, 0.0f32, 69.0f32, 0.0f32]
+        [73.0f32, 0.0f32, 74.0f32, 78.0f32]
+        [76.0f32, 0.0f32, 73.0f32, 69.0f32]
+        [71.0f32, 74.0f32, 78.0f32, 76.0f32]
+        [73.0f32, 0.0f32, 0.0f32, 0.0f32]
+        [78.0f32, 0.0f32, 76.0f32, 74.0f32]
+        [71.0f32, 0.0f32, 74.0f32, 71.0f32]
+        [69.0f32, 73.0f32, 76.0f32, 73.0f32]
+        [74.0f32, 0.0f32, 0.0f32, 0.0f32]
+    ]
+    let at: f32 = 0.6
+    for b: u64 in 0..12 {
+        for q: u64 in 0..4 {
+            // 66, easing to 57 before the pause; then 74, and a long ending.
+            let i = b * 4 + q
+            let bpm = if i < 22 { 66.0f32 } else if i < 32 { 66.0f32 - 0.9f32 * (i - 22).to_f32() } else if i < 42 { 74.0f32 } else { 74.0f32 - 2.8f32 * (i - 42).to_f32() }
+            let gap = 60.0f32 / bpm
+            let force = 0.5f32 + 0.25f32 * std.f32.sin((i.to_f32() - 4.0f32) * 0.2f32) + (if q == 0 { 0.12f32 } else { 0.0f32 })
+            let hold = if i == 31 { 1.0f32 } else if i >= 28 && i < 32 { (32 - i).to_f32() * 1.1f32 } else { gap * 3.0f32 }
+            if q == 0 {
+                key(mut m, at, bass[b], force * 1.1f32, std.f32.min(gap * 4.0f32, hold + gap))
+            } else if q == 2 {
+                key(mut m, at, bass[b] + 12.0f32, force * 0.7f32, hold)
+            }
+            let c = inner[b]
+            key(mut m, at, c[q % 3], force * 0.62f32, hold)
+            if q != 0 { key(mut m, at + 0.006f32, c[(q + 1) % 3], force * 0.5f32, hold) }
+            key(mut m, at + gap * 0.5f32, c[(q + 2) % 3], force * 0.22f32, std.f32.min(hold, gap * 2.0f32))
+            let top = tune[b][q]
+            if top > 0.0f32 { key(mut m, at + 0.004f32, top, force * 0.95f32, std.f32.min(hold, gap * 2.6f32)) }
+            at = at + gap
+        }
+        // The hand leaves the keys.
+        if b == 7 { at = at + 3.6f32 }
+    }
+    let last: [f32; 4] = [38.0f32, 57.0f32, 66.0f32, 74.0f32]
+    for k: u64 in 0..4 { key(mut m, at + 0.03f32 * k.to_f32(), last[k], 0.4, 4.5) }
+}
+
+// ---------------------------------------------------------------- 2: Ward at Night
+
+/// A tone that arrives and leaves so slowly that it has no beginning.
+priv fn tide(mut m: Mix, at: f32, length: f32, midi: f32, gain: f32, pan: f32) {
+    let from = sample(at)
+    let n = sample(length)
+    let hz = note(midi)
+    let a: f32 = 0.0
+    let b: f32 = 0.25
+    let c: f32 = 0.5
+    for i: u64 in 0..n {
+        if from + i >= m.left.len() { return }
+        let u = i.to_f32() / n.to_f32()
+        a = std.f32.fract(a + hz / RATE)
+        b = std.f32.fract(b + hz * 1.0031f32 / RATE)
+        c = std.f32.fract(c + hz * 2.0017f32 / RATE)
+        let env = std.f32.sin(u * std.f32.PI)
+        let v = std.f32.sin(a * std.f32.TAU) + std.f32.sin(b * std.f32.TAU) + 0.3f32 * env * std.f32.sin(c * std.f32.TAU)
+        put(mut m, from + i, v * env * env * gain, pan, 0.4)
+    }
+}
+
+priv fn ward(mut m: Mix) {
+    let when: [f32; 14] = [0.0f32, 1.7f32, 4.9f32, 7.1f32, 11.8f32, 13.3f32, 17.9f32, 20.2f32, 22.6f32, 26.9f32, 28.1f32, 31.7f32, 33.0f32, 24.4f32]
+    let tone: [f32; 14] = [37.0f32, 44.0f32, 49.0f32, 56.0f32, 35.0f32, 63.0f32, 51.0f32, 59.0f32, 33.0f32, 56.0f32, 64.0f32, 37.0f32, 61.0f32, 68.0f32]
+    let long: [f32; 14] = [15.0f32, 13.0f32, 11.0f32, 9.5f32, 14.0f32, 8.0f32, 12.0f32, 9.0f32, 13.0f32, 10.0f32, 8.5f32, 11.5f32, 10.0f32, 7.0f32]
+    for k: u64 in 0..14 {
+        let low = tone[k] < 45.0f32
+        tide(mut m, when[k], long[k], tone[k], if low { 0.16f32 } else { 0.075f32 }, if low { 0.0f32 } else if k % 2 == 0 { -0.4f32 } else { 0.4f32 })
+    }
+    // Air in the corridor.
+    let seed: u32 = 31337
+    let lo: f32 = 0.0
+    let band: f32 = 0.0
+    for i: u64 in 0..m.left.len() {
+        let t = i.to_f32() / RATE
+        let edge = std.f32.min(std.f32.min(t * 0.25f32, 1.0f32), std.f32.max(42.5f32 - t, 0.0f32) * 0.2f32)
+        let cut = (520.0f32 + 330.0f32 * std.f32.sin(t * 0.37f32) + 140.0f32 * std.f32.sin(t * 0.83f32)) * 6.2832f32 / RATE
+        lo = lo + cut * band
+        band = band + cut * (noise(mut seed) - lo - 0.35f32 * band)
+        put(mut m, i, band * 0.035f32 * edge * (0.7f32 + 0.3f32 * std.f32.sin(t * 0.61f32)), 0.0, 0.3)
+    }
+    // A few far bells, at distances that never repeat.
+    let bells: [(f32, f32, f32); 7] = [(6.3f32, 80.0f32, 0.05f32), (10.9f32, 87.0f32, 0.035f32), (16.4f32, 75.0f32, 0.05f32), (23.7f32, 83.0f32, 0.045f32), (25.3f32, 90.0f32, 0.025f32), (32.8f32, 78.0f32, 0.045f32), (37.1f32, 71.0f32, 0.04f32)]
+    for k: u64 in 0..7 {
+        let b = bells[k]
+        let hz = note(b.1)
+        let pan = if k % 2 == 0 { 0.5f32 } else { -0.5f32 }
+        ring(mut m, b.0, 5.0, hz, 1.1, b.2, pan, 1.0, 0.03)
+        ring(mut m, b.0, 3.0, hz * 2.76f32, 2.2, b.2 * 0.4f32, pan, 1.0, 0.02)
+        ring(mut m, b.0, 1.6, hz * 5.4f32, 4.0, b.2 * 0.15f32, pan, 1.0, 0.01)
+    }
+}
+
+// ---------------------------------------------------------------- the room and the way out
+
+/// Four echoes per ear that feed themselves, then two passes that blur them.
+priv fn room(mut m: Mix, feed: f32, damp: f32, gain: f32) {
+    let sizes: [u64; 8] = [1557u64, 1617u64, 1491u64, 1422u64, 1583u64, 1640u64, 1513u64, 1447u64]
+    let n = m.send.len()
+    for ear: u64 in 0..2 {
+        let wet: Vec<f32> = Vec.filled<f32>(n, 0.0f32)
+        for k: u64 in 0..4 {
+            let size = sizes[ear * 4 + k]
+            let line: Vec<f32> = Vec.filled<f32>(size, 0.0f32)
+            let j: u64 = 0
+            let soft: f32 = 0.0
+            for i: u64 in 0..n {
+                let y = line[j]
+                soft = y * (1.0f32 - damp) + soft * damp
+                line[j] = m.send[i] + soft * feed
+                wet[i] = wet[i] + y * 0.25f32
+                j = if j + 1 == size { 0u64 } else { j + 1 }
+            }
+        }
+        for size: u64 in [556u64, 225u64] {
+            let line: Vec<f32> = Vec.filled<f32>(size, 0.0f32)
+            let j: u64 = 0
+            for i: u64 in 0..n {
+                let y = line[j]
+                let x = wet[i]
+                line[j] = x + y * 0.5f32
+                wet[i] = y - x * 0.5f32
+                j = if j + 1 == size { 0u64 } else { j + 1 }
+            }
+        }
+        for i: u64 in 0..n {
+            if ear == 0 { m.left[i] = m.left[i] + wet[i] * gain } else { m.right[i] = m.right[i] + wet[i] * gain }
+        }
+    }
+}
+
+/// Bring the loudest moment to `peak`, rounding what pushes past, and fade the very end.
+priv fn finish(mut m: Mix, drive: f32, peak: f32) {
+    let top: f32 = 0.0001
+    let n = m.left.len()
+    for i: u64 in 0..n { top = std.f32.max(top, std.f32.max(std.f32.abs(m.left[i]), std.f32.abs(m.right[i]))) }
+    let g = drive * 1.2f32 / top
+    let out = peak / std.f32.tanh(drive * 1.2f32)
+    for i: u64 in 0..n {
+        let fade = std.f32.min((n - i).to_f32() / 22050.0f32, 1.0f32)
+        m.left[i] = std.f32.tanh(m.left[i] * g) * out * fade
+        m.right[i] = std.f32.tanh(m.right[i] * g) * out * fade
+    }
+}

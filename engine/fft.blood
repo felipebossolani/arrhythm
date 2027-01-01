@@ -1,0 +1,88 @@
+/// A plain in-place radix-2 Fourier transform over split real and imaginary halves.
+namespace arrhythm.fft
+
+/// The turning factors for a transform of `n` points, computed once per batch.
+pub struct Plan {
+    n: u64
+    cos: Vec<f32>
+    sin: Vec<f32>
+    swap: Vec<u32>
+}
+
+/// `n` must be a power of two, at least 4.
+pub fn Plan.new(n: u64) -> Plan {
+    let cos: Vec<f32> = Vec.with_capacity<f32>(n)
+    let sin: Vec<f32> = Vec.with_capacity<f32>(n)
+    // One table per stage, laid end to end, so the inner loop reads forward.
+    let half: u64 = 1
+    while half < n {
+        for k: u64 in 0..half {
+            let a = -std.f64.PI * k.to_f64() / half.to_f64()
+            cos.push(std.f64.cos(a).to_f32())
+            sin.push(std.f64.sin(a).to_f32())
+        }
+        half = half * 2
+    }
+    let swap: Vec<u32> = Vec.filled<u32>(n, 0u32)
+    let j: u64 = 0
+    for i: u64 in 1..n {
+        let bit: u64 = n >> 1
+        while (j & bit) != 0 {
+            j = j ^ bit
+            bit = bit >> 1
+        }
+        j = j | bit
+        swap[i] = j.to_u32()
+    }
+    Plan { n, cos: move cos, sin: move sin, swap: move swap }
+}
+
+pub fn run(p: Plan, mut re: [f32], mut im: [f32]) {
+    let n = p.n
+    for i: u64 in 0..n {
+        let j = p.swap[i].to_u64()
+        if i < j {
+            let a = re[i]
+            re[i] = re[j]
+            re[j] = a
+            let b = im[i]
+            im[i] = im[j]
+            im[j] = b
+        }
+    }
+    let half: u64 = 1
+    let table: u64 = 0
+    while half < n {
+        let c = p.cos[table..table + half]
+        let s = p.sin[table..table + half]
+        let start: u64 = 0
+        while start < n {
+            turn(c, s, mut re, mut im, start, half)
+            start = start + half * 2
+        }
+        table = table + half
+        half = half * 2
+    }
+}
+
+@inline
+priv fn turn(c: [f32], s: [f32], mut re: [f32], mut im: [f32], start: u64, half: u64) {
+    let i: u64 = 0
+    while i < half {
+        let a = start + i
+        let b = a + half
+        let wr = c[i]
+        let wi = s[i]
+        let xr = re[b]
+        let xi = im[b]
+        let tr = xr * wr - xi * wi
+        let ti = xr * wi + xi * wr
+        let ur = re[a]
+        let ui = im[a]
+        re[b] = ur - tr
+        im[b] = ui - ti
+        re[a] = ur + tr
+        im[a] = ui + ti
+        i = i + 1
+    }
+}

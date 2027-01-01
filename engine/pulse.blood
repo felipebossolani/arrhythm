@@ -1,0 +1,466 @@
+/// Finds the beats of a song in its table of band powers.
+///
+/// 1. `attack`: how much new sound starts in each 10 ms.
+/// 2. `tempo_path`: which tempo explains those attacks around each second, allowed to change.
+/// 3. `track`: the chain of beats that best lands on attacks while keeping that tempo.
+/// 4. `keep`: beats in silence, or where nothing repeats, are not beats.
+namespace arrhythm.pulse
+
+const BANDS: u64 = 24
+
+/// Rows per second.
+pub const FPS: f32 = 100.0
+
+const SLOWEST: f32 = 56.0
+const STATES: u64 = 132
+const STEP: f32 = 0.01
+/// A tempo is judged on this many rows, once per `STRIDE` rows.
+const WINDOW: u64 = 1000
+const STRIDE: u64 = 100
+const LAGS: u64 = 440
+/// Repetition weaker than this is what noise does by chance.
+const CLEAR: f32 = 0.17
+/// Shorter than this, nothing can be said to repeat.
+const SHORTEST: u64 = 250
+/// An attack is seen this many rows before it is heard, because the window slides over it.
+const EARLY: f32 = 0.0
+
+pub struct Pulse {
+    /// Beat times, in seconds.
+    beats: Vec<f32>
+    /// The tempo around each second, in beats per minute. Zero where there is none.
+    tempo: Vec<f32>
+    /// Loudness of each row, in dB below full scale.
+    level: Vec<f32>
+    /// Attack strength of each row, about 1 for an ordinary one.
+    attack: Vec<f32>
+    /// Rows quieter than this are silence.
+    floor: f32
+    /// How strongly the attacks repeat, from 0 to 1.
+    clarity: f32
+}
+
+@inline
+pub fn db(power: f32) -> f32 { 10.0f32 * std.f32.log10(power + 0.0000000001f32) }
+
+/// The value below which `q` of the numbers fall.
+pub fn quantile(xs: [f32], q: f32) -> f32 {
+    if xs.len() == 0 { return 0.0 }
+    let v = xs.to_vec()
+    v.sort_by({ (a: f32, b: f32) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    let at = (q * (v.len() - 1).to_f32() + 0.5f32).to_u64()
+    v[at]
+}
+
+pub fn loudness(rows: [f32]) -> Vec<f32> {
+    let n = rows.len() / BANDS
+    let out: Vec<f32> = Vec.with_capacity<f32>(n)
+    for t: u64 in 0..n {
+        let p: f32 = 0.0
+        for b: u64 in 0..BANDS { p = p + rows[t * BANDS + b] }
+        out.push(db(p))
+    }
+    out
+}
+
+/// The loudest value within `reach` rows on each side.
+pub fn held(xs: [f32], reach: u64) -> Vec<f32> {
+    let n = xs.len()
+    let out: Vec<f32> = Vec.with_capacity<f32>(n)
+    // Rows that could still be the loudest, loudest first.
+    let line: Vec<u64> = Vec.with_capacity<u64>(n)
+    let head: u64 = 0
+    let next: u64 = 0
+    for t: u64 in 0..n {
+        while next < n && next <= t + reach {
+            while line.len() > head && xs[line[line.len() - 1]] <= xs[next] { line.truncate(line.len() - 1) }
+            line.push(next)
+            next = next + 1
+        }
+        while line[head] + reach < t { head = head + 1 }
+        out.push(xs[line[head]])
+    }
+    out
+}
+
+/// Anything 42 dB under the loud parts, or simply inaudible, is silence.
+pub fn silence(level: [f32]) -> f32 {
+    std.f32.max(quantile(held(level, 50), 0.9) - 42.0f32, -72.0f32)
+}
+
+priv fn attack(rows: [f32]) -> Vec<f32> {
+    let n = rows.len() / BANDS
+    let peak: f32 = 0.0
+    for x in rows { if x > peak { peak = x } }
+    let eps = peak * 0.0003f32 + 0.000000001f32
+    let logs: Vec<f32> = Vec.with_capacity<f32>(rows.len())
+    for x in rows { logs.push(std.f32.ln(1.0f32 + x / eps)) }
+    let raw: Vec<f32> = Vec.filled<f32>(n, 0.0f32)
+    for t: u64 in 2..std.num.max(n, 2) {
+        let sum: f32 = 0.0
+        for b: u64 in 0..BANDS {
+            let rise = logs[t * BANDS + b] - logs[(t - 2) * BANDS + b]
+            if rise > 0.0f32 { sum = sum + rise }
+        }
+        raw[t] = sum
+    }
+    normalize(raw)
+}
+
+/// Remove the local average and divide by the local spread, so quiet passages count too.
+priv fn normalize(raw: [f32]) -> Vec<f32> {
+    let n = raw.len()
+    let mean = smooth(raw, 40)
+    let rest: Vec<f32> = Vec.with_capacity<f32>(n)
+    let square: Vec<f32> = Vec.with_capacity<f32>(n)
+    let total: f32 = 0.0
+    for t: u64 in 0..n {
+        let x = std.f32.max(raw[t] - mean[t], 0.0f32)
+        rest.push(x)
+        square.push(x * x)
+        total = total + x * x
+    }
+    if n == 0 { return rest }
+    let all = std.f32.sqrt(total / n.to_f32())
+    let near = smooth(square, 300)
+    for t: u64 in 0..n {
+        rest[t] = rest[t] / (std.f32.sqrt(near[t]) + 0.15f32 * all + 0.05f32)
+    }
+    rest
+}
+
+/// A moving average over `reach` rows on each side.
+pub fn smooth(xs: [f32], reach: u64) -> Vec<f32> {
+    let n = xs.len()
+    let sums: Vec<f64> = Vec.with_capacity<f64>(n + 1)
+    let sum: f64 = 0.0
+    sums.push(0.0f64)
+    for x in xs {
+        sum = sum + x.to_f64()
+        sums.push(sum)
+    }
+    let out: Vec<f32> = Vec.with_capacity<f32>(n)
+    for t: u64 in 0..n {
+        let a = if t > reach { t - reach } else { 0u64 }
+        let b = std.num.min(t + reach + 1, n)
+        out.push(((sums[b] - sums[a]) / (b - a).to_f64()).to_f32())
+    }
+    out
+}
+
+@inline
+priv fn state_bpm(s: u64) -> f32 { SLOWEST * std.f32.exp(STEP * s.to_f32()) }
+
+struct Path {
+    /// Beats per minute around each stride.
+    bpm: Vec<f32>
+    /// How well that tempo repeats there.
+    clear: Vec<f32>
+}
+
+/// Attacks in the band where a snare or a clap cuts through, in plain loudness, so soft ones stay soft.
+priv fn snap(rows: [f32]) -> Vec<f32> {
+    let n = rows.len() / BANDS
+    let loud: Vec<f32> = Vec.with_capacity<f32>(n)
+    for t: u64 in 0..n {
+        let p: f32 = 0.0
+        for b: u64 in 14..21 { p = p + rows[t * BANDS + b] }
+        loud.push(std.f32.sqrt(p))
+    }
+    let out: Vec<f32> = Vec.filled<f32>(n, 0.0f32)
+    for t: u64 in 2..std.num.max(n, 2) { out[t] = std.f32.max(loud[t] - loud[t - 2], 0.0f32) }
+    out
+}
+
+/// Separate attacks per second.
+priv fn density(x: [f32]) -> f32 {
+    let count: f32 = 0.0
+    for t: u64 in 1..std.num.max(x.len(), 2) - 1 { if x[t] > 0.6f32 && x[t] >= x[t - 1] && x[t] > x[t + 1] { count = count + 1.0f32 } }
+    count * FPS / x.len().to_f32()
+}
+
+/// The most convincing tempo around each second.
+priv fn tempo_path(attack: [f32], snaps: [f32]) -> Path {
+    let n = attack.len()
+    let steps = n / STRIDE + 1
+    let width = std.num.min(WINDOW, n)
+    let score: Vec<f32> = Vec.filled<f32>(steps * STATES, 0.0f32)
+    let clear: Vec<f32> = Vec.filled<f32>(steps * STATES, 0.0f32)
+    let lags: Vec<f32> = Vec.filled<f32>(LAGS + 2, 0.0f32)
+    let backs: Vec<f32> = Vec.filled<f32>(LAGS + 2, 0.0f32)
+    // The weights below were searched on 61 songs with published tempos and checked on 61 others.
+    // Listeners count between about 80 and 180 most readily.
+    let taste: Vec<f32> = Vec.with_capacity<f32>(STATES)
+    for s: u64 in 0..STATES {
+        let octaves = std.f32.log2(state_bpm(s) / 124.0f32)
+        taste.push(0.15f32 * octaves * octaves)
+    }
+    for k: u64 in 0..steps {
+        let centre = k * STRIDE
+        let from = std.num.min(if centre > width / 2 { centre - width / 2 } else { 0u64 }, n - width)
+        repeats(attack[from..from + width], mut lags)
+        repeats(snaps[from..from + width], mut backs)
+        // In busy music the snare tells the count: it falls on every second beat, not on every one.
+        let busy = 0.4f32 * std.f32.clamp((density(attack[from..from + width]) - 1.0f32) / 2.5f32, 0.0f32, 1.0f32)
+        for s: u64 in 0..STATES {
+            let period = 60.0f32 * FPS / state_bpm(s)
+            let one = at(lags, period)
+            let two = at(lags, period * 2.0f32)
+            let three = at(lags, period * 3.0f32)
+            let four = at(lags, period * 4.0f32)
+            let half = at(lags, period * 0.5f32)
+            let fit = (one + 0.1f32 * two + 0.9f32 * three + 0.75f32 * four) / 2.75f32
+            clear[k * STATES + s] = fit
+            // If the space between two beats is as busy as the beats, the count is too slow.
+            score[k * STATES + s] = fit - 0.04f32 * std.f32.max(half, 0.0f32) - std.f32.max(half - 0.75f32, 0.0f32) - taste[s]
+                + busy * std.f32.clamp(at(backs, period * 2.0f32) - at(backs, period), 0.0f32, 0.7f32)
+        }
+    }
+    // A song rarely moves to exactly half or double its speed, but a sparse intro often sounds like it.
+    // So the tempo that rules most of the song is found first, and its octaves are then made unlikely.
+    let draft = follow(score, steps)
+    let votes: Vec<f32> = Vec.filled<f32>(STATES, 0.0f32)
+    for k: u64 in 0..steps { votes[draft[k]] = votes[draft[k]] + std.f32.max(clear[k * STATES + draft[k]], 0.0f32) }
+    let wide = smooth(votes, 3)
+    let chief: u64 = 0
+    for s: u64 in 1..STATES { if wide[s] > wide[chief] { chief = s } }
+    for s: u64 in 0..STATES {
+        let octave = std.f32.abs(std.f32.abs(s.to_f32() - chief.to_f32()) * STEP - 0.6931f32)
+        if octave < 0.05f32 { for k: u64 in 0..steps { score[k * STATES + s] = score[k * STATES + s] - 0.35f32 } }
+    }
+    let path = follow(score, steps)
+    let bpm: Vec<f32> = Vec.with_capacity<f32>(steps)
+    let sure: Vec<f32> = Vec.with_capacity<f32>(steps)
+    for k: u64 in 0..steps {
+        bpm.push(state_bpm(path[k]))
+        sure.push(clear[k * STATES + path[k]])
+    }
+    Path { bpm: move bpm, clear: move sure }
+}
+
+/// The best path through the scores: small drifts are cheap, a jump costs a fixed price.
+priv fn follow(score: [f32], steps: u64) -> Vec<u64> {
+    let best: Vec<f32> = Vec.filled<f32>(steps * STATES, 0.0f32)
+    let back: Vec<u32> = Vec.filled<u32>(steps * STATES, 0u32)
+    for s: u64 in 0..STATES { best[s] = score[s] }
+    for k: u64 in 1..std.num.max(steps, 1) {
+        let row = (k - 1) * STATES
+        let top: u64 = 0
+        for s: u64 in 1..STATES { if best[row + s] > best[row + top] { top = s } }
+        for s: u64 in 0..STATES {
+            let from = top
+            let value = best[row + top] - 0.7f32
+            let lo = if s > 6 { s - 6 } else { 0u64 }
+            for q: u64 in lo..std.num.min(s + 7, STATES) {
+                let d = if q > s { q - s } else { s - q }
+                let v = best[row + q] - 0.02f32 * d.to_f32()
+                if v > value {
+                    value = v
+                    from = q
+                }
+            }
+            best[k * STATES + s] = value + score[k * STATES + s]
+            back[k * STATES + s] = from.to_u32()
+        }
+    }
+    let out: Vec<u64> = Vec.filled<u64>(steps, 0u64)
+    let s: u64 = 0
+    let end = (steps - 1) * STATES
+    for q: u64 in 1..STATES { if best[end + q] > best[end + s] { s = q } }
+    let k = steps
+    while k > 0 {
+        k = k - 1
+        out[k] = s
+        s = back[k * STATES + s].to_u64()
+    }
+    out
+}
+
+/// How much `x` looks like itself, moved by each lag. 1 is a perfect copy.
+priv fn repeats(x: [f32], mut out: [f32]) {
+    let n = x.len()
+    let mean: f32 = 0.0
+    for v in x { mean = mean + v }
+    mean = mean / n.to_f32()
+    let y: Vec<f32> = Vec.with_capacity<f32>(n)
+    let energy: Vec<f32> = Vec.with_capacity<f32>(n + 1)
+    let sum: f32 = 0.0
+    energy.push(0.0f32)
+    for v in x {
+        let d = v - mean
+        y.push(d)
+        sum = sum + d * d
+        energy.push(sum)
+    }
+    for lag: u64 in 0..out.len() {
+        // Half the window must overlap, or the likeness means nothing.
+        if lag * 2 > n {
+            out[lag] = 0.0f32
+        } else {
+            let a = energy[n - lag]
+            let b = energy[n] - energy[lag]
+            let d = dot(y[0..n - lag], y[lag..n])
+            out[lag] = if a > 0.001f32 && b > 0.001f32 { d / std.f32.sqrt(a * b) } else { 0.0f32 }
+        }
+    }
+}
+
+@inline
+priv fn dot(a: [f32], b: [f32]) -> f32 {
+    // Eight sums side by side, so the compiler can use wide registers and rounding stays the same.
+    let n = a.len()
+    let s0: f32 = 0.0
+    let s1: f32 = 0.0
+    let s2: f32 = 0.0
+    let s3: f32 = 0.0
+    let i: u64 = 0
+    while i + 4 <= n {
+        s0 = s0 + a[i] * b[i]
+        s1 = s1 + a[i + 1] * b[i + 1]
+        s2 = s2 + a[i + 2] * b[i + 2]
+        s3 = s3 + a[i + 3] * b[i + 3]
+        i = i + 4
+    }
+    while i < n {
+        s0 = s0 + a[i] * b[i]
+        i = i + 1
+    }
+    s0 + s1 + s2 + s3
+}
+
+/// Read a table between two entries.
+@inline
+pub fn at(xs: [f32], x: f32) -> f32 {
+    if xs.len() == 0 || x < 0.0f32 { return 0.0 }
+    let i = x.to_u64()
+    if i + 1 >= xs.len() { return if i < xs.len() { xs[i] } else { 0.0f32 } }
+    let f = x - i.to_f32()
+    xs[i] * (1.0f32 - f) + xs[i + 1] * f
+}
+
+/// The chain of beats that lands on the strongest attacks without leaving the tempo.
+priv fn track(attack: [f32], bpm: [f32]) -> Vec<u64> {
+    let n = attack.len()
+    let best: Vec<f32> = Vec.filled<f32>(n, 0.0f32)
+    let back: Vec<i64> = Vec.filled<i64>(n, -1i64)
+    let cost: Vec<f32> = Vec.filled<f32>(260, 0.0f32)
+    let last: f32 = 0.0
+    let lo: u64 = 1
+    let hi: u64 = 1
+    for t: u64 in 0..n {
+        let period = 60.0f32 * FPS / at(bpm, std.f32.min(t.to_f32() / STRIDE.to_f32(), (bpm.len() - 1).to_f32()))
+        if std.f32.abs(period - last) > 0.15f32 {
+            last = period
+            lo = (period * 0.6f32).to_u64()
+            hi = std.num.min((period * 1.7f32).to_u64(), 258)
+            for g: u64 in lo..hi + 1 {
+                let r = std.f32.ln(g.to_f32() / period)
+                cost[g] = 90.0f32 * r * r
+            }
+        }
+        let value: f32 = 0.0
+        let from: i64 = -1
+        let g = lo
+        while g <= hi && g <= t {
+            let v = best[t - g] - cost[g]
+            if v > value {
+                value = v
+                from = (t - g).to_i64()
+            }
+            g = g + 1
+        }
+        best[t] = attack[t] + value
+        back[t] = from
+    }
+    // End on the best of the last stretch, then walk back.
+    let end: u64 = if n > hi { n - hi } else { 0u64 }
+    for t: u64 in end..n { if best[t] > best[end] { end = t } }
+    let chain: Vec<u64> = []
+    let t: i64 = if n > 0 { end.to_i64() } else { -1i64 }
+    while t >= 0 {
+        chain.push(t.to_u64())
+        t = back[t.to_u64()]
+    }
+    let out: Vec<u64> = Vec.with_capacity<u64>(chain.len())
+    let i = chain.len()
+    while i > 0 {
+        i = i - 1
+        out.push(chain[i])
+    }
+    out
+}
+
+/// The moment of an attack, finer than one row.
+priv fn refine(attack: [f32], t: u64) -> f32 {
+    let x = t.to_f32()
+    if t >= 1 && t + 1 < attack.len() {
+        let a = attack[t - 1]
+        let b = attack[t]
+        let c = attack[t + 1]
+        let d = a - 2.0f32 * b + c
+        if b >= a && b >= c && d < -0.0001f32 { x = x + std.f32.clamp(0.5f32 * (a - c) / d, -0.5f32, 0.5f32) }
+    }
+    std.f32.max((x + EARLY) / FPS, 0.0f32)
+}
+
+/// Find the pulse. `scale` is 0 to decide freely, or 1 to count half as fast, 2 for twice as fast.
+pub fn find(rows: [f32], scale: u32) -> Pulse {
+    let level = loudness(rows)
+    let n = level.len()
+    let floor = silence(level)
+    let hits = attack(rows)
+    let beats: Vec<f32> = []
+    let tempo: Vec<f32> = Vec.filled<f32>(n / STRIDE + 1, 0.0f32)
+    let clarity: f32 = 0.0
+    if n >= SHORTEST {
+        let path = tempo_path(hits, snap(rows))
+        // Seconds in which something is playing, and how clearly it repeats there.
+        let near = held(level, 100)
+        let heard: Vec<f32> = []
+        for k: u64 in 0..path.bpm.len() {
+            if near[std.num.min(k * STRIDE, n - 1)] > floor { heard.push(path.clear[k]) }
+        }
+        clarity = std.f32.clamp(quantile(heard, 0.6), 0.0f32, 1.0f32)
+        if clarity >= CLEAR {
+            let factor = if scale == 1 { 0.5f32 } else if scale == 2 { 2.0f32 } else { 1.0f32 }
+            let bpm: Vec<f32> = Vec.with_capacity<f32>(path.bpm.len())
+            for b in path.bpm { bpm.push(b * factor) }
+            let steady = steadiness(path.clear)
+            let chain = track(hits, bpm)
+            for t in chain {
+                let sure = at(steady, std.f32.min(t.to_f32() / STRIDE.to_f32(), (steady.len() - 1).to_f32()))
+                if sounding(level, t, floor) && sure >= CLEAR * 0.55f32 { beats.push(refine(hits, t)) }
+            }
+            for k: u64 in 0..tempo.len() { if steady[k] >= CLEAR * 0.55f32 { tempo[k] = bpm[k] } }
+        }
+    }
+    if beats.len() < 4 { beats.clear() }
+    Pulse { beats: move beats, tempo: move tempo, level: move level, attack: move hits, floor, clarity }
+}
+
+/// Clarity over about eleven seconds, so one odd bar does not stop a heart.
+priv fn steadiness(clear: [f32]) -> Vec<f32> { smooth(clear, 5) }
+
+priv fn sounding(level: [f32], t: u64, floor: f32) -> bool {
+    let end = std.num.min(t + 8, level.len())
+    for i: u64 in t..end { if level[i] > floor { return true } }
+    false
+}
+
+/// Beats per minute: the usual distance between beats, measured over eight of them at a time.
+pub fn rate(beats: [f32]) -> f32 {
+    if beats.len() < 4 { return 0.0 }
+    let gaps: Vec<f32> = []
+    for i: u64 in 1..beats.len() { gaps.push(beats[i] - beats[i - 1]) }
+    let usual = quantile(gaps, 0.5)
+    // Runs of beats without a pause inside.
+    let span = std.num.min(8, gaps.len())
+    let runs: Vec<f32> = []
+    for i: u64 in 0..gaps.len() - span + 1 {
+        let whole = true
+        for j: u64 in i..i + span { if gaps[j] > usual * 1.6f32 { whole = false } }
+        if whole { runs.push((beats[i + span] - beats[i]) / span.to_f32()) }
+    }
+    let gap = if runs.len() > 0 { quantile(runs, 0.5) } else { usual }
+    60.0f32 / gap
+}

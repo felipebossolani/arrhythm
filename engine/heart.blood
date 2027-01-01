@@ -1,0 +1,261 @@
+/// Gives every beat of the music the anatomy of a heartbeat, and draws the line.
+///
+/// Heights are millimetres of ECG paper. What each wave stands for:
+///   P   the pickup: how much happens just before the beat
+///   R   the bass on the beat, so a kick stands taller than a snare
+///   QRS narrow when the sound is bright, wide when it is dark
+///   S   the bite of the attack
+///   T   what still rings after it
+namespace arrhythm.heart
+
+const BANDS: u64 = 24
+const FPS: f32 = 100.0
+
+/// Points of the line per second, as in a real electrocardiograph.
+pub const RATE: f32 = 250.0
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Normal
+    /// The tempo changed here: a wide beat, out of place.
+    Stray
+    /// A drop.
+    Shock
+}
+
+@derive(Copy)
+pub struct Beat {
+    at: f32
+    kind: Kind
+    /// Distance to the beat before, in seconds. Zero for the first.
+    gap: f32
+    p: f32
+    r: f32
+    s: f32
+    t: f32
+    /// Width of the R wave, in seconds.
+    width: f32
+    /// Room the beat may use, in seconds.
+    room: f32
+    bass: f32
+    bright: f32
+}
+
+@inline
+priv fn unit(x: f32) -> f32 { std.f32.clamp(x, 0.0f32, 1.0f32) }
+
+@inline
+priv fn row_of(t: f32, n: u64) -> u64 { std.num.min((std.f32.max(t, 0.0f32) * FPS + 0.5f32).to_u64(), n - 1) }
+
+/// Average power of some bands over a stretch of time, in dB.
+priv fn mean_db(rows: [f32], from: f32, to: f32, bands: u64) -> f32 {
+    let n = rows.len() / BANDS
+    let a = row_of(from, n)
+    let b = std.num.max(row_of(to, n), a + 1)
+    let sum: f32 = 0.0
+    for t: u64 in a..b { for k: u64 in 0..bands { sum = sum + rows[t * BANDS + k] } }
+    arrhythm.pulse.db(sum / (b - a).to_f32())
+}
+
+/// Where the weight of the sound sits, from 0 (300 Hz and below) to 1 (1800 Hz and above).
+priv fn brightness(rows: [f32], from: u64, to: u64) -> f32 {
+    let sum: f32 = 0.0
+    let all: f32 = 0.0000000001
+    for b: u64 in 0..BANDS {
+        let p: f32 = 0.0
+        for t: u64 in from..to { p = p + rows[t * BANDS + b] }
+        // Two square roots keep a loud kick from hiding everything above it.
+        let w = std.f32.sqrt(std.f32.sqrt(p))
+        sum = sum + w * std.f32.log2(arrhythm.listen.centre(b))
+        all = all + w
+    }
+    if all < 0.001f32 { return 0.0 }
+    unit((sum / all - std.f32.log2(300.0f32)) / 2.6f32)
+}
+
+pub fn examine(rows: [f32], pulse: arrhythm.pulse.Pulse) -> Vec<Beat> {
+    let n = rows.len() / BANDS
+    let times = pulse.beats.view_of()
+    let count = times.len()
+    let out: Vec<Beat> = Vec.with_capacity<Beat>(count)
+    if count == 0 { return out }
+    let usual = 60.0f32 / arrhythm.pulse.rate(times)
+    let basses: Vec<f32> = Vec.with_capacity<f32>(count)
+    for at in times {
+        let c = row_of(at, n)
+        let top: f32 = 0.0
+        for t: u64 in (if c > 0 { c - 1 } else { 0u64 })..std.num.min(c + 8, n) {
+            let p: f32 = 0.0
+            for b: u64 in 0..arrhythm.listen.BASS { p = p + rows[t * BANDS + b] }
+            if p > top { top = p }
+        }
+        basses.push(arrhythm.pulse.db(top))
+    }
+    let middle = arrhythm.pulse.quantile(basses, 0.5)
+    for i: u64 in 0..count {
+        let at = times[i]
+        let c = row_of(at, n)
+        let to = std.num.min(c + 8, n)
+        let loud: f32 = -100.0
+        let bite: f32 = 0.0
+        for t: u64 in (if c > 0 { c - 1 } else { 0u64 })..to {
+            loud = std.f32.max(loud, pulse.level[t])
+            bite = std.f32.max(bite, pulse.attack[t])
+        }
+        let gap = if i > 0 { at - times[i - 1] } else { 0.0f32 }
+        let before = if i > 0 { std.f32.min(gap, usual * 1.5f32) } else { usual }
+        let after = if i + 1 < count { std.f32.min(times[i + 1] - at, usual * 1.5f32) } else { usual }
+        let pickup: f32 = 0.0
+        for t: u64 in row_of(at - before * 0.65f32, n)..row_of(at - before * 0.15f32, n) {
+            pickup = std.f32.max(pickup, pulse.attack[t])
+        }
+        let ring = mean_db(rows, at + after * 0.3f32, at + after * 0.6f32, BANDS) - loud
+        let force = unit((loud + 48.0f32) / 40.0f32)
+        let bass = unit((basses[i] + 39.0f32) / 35.0f32)
+        let bright = brightness(rows, c, std.num.min(c + 12, n))
+        let r = 2.5f32 + 4.5f32 * force + 13.5f32 * bass * bass + 0.45f32 * std.f32.clamp(basses[i] - middle, -9.0f32, 9.0f32)
+        let tall = std.f32.max(r, 1.6f32)
+        out.push(Beat {
+            at
+            kind: .Normal
+            gap
+            p: 0.4f32 + 2.8f32 * unit(pickup / 3.5f32) * (0.3f32 + 0.7f32 * force)
+            r: tall
+            s: tall * (0.06f32 + 0.4f32 * unit((bite - 0.8f32) / 4.0f32))
+            // Never taller than its own beat allows.
+            t: std.f32.min(0.5f32 + 5.0f32 * unit(1.0f32 + ring / 24.0f32) * (0.25f32 + 0.75f32 * force), tall * 0.45f32)
+            width: 0.0185f32 - 0.0115f32 * bright
+            room: std.f32.min(before, after)
+            bass
+            bright
+        })
+    }
+    strays(mut out, usual, pulse.tempo)
+    shocks(mut out, rows)
+    out
+}
+
+/// Mark the beats where the tempo moves by more than 7 percent and does not come straight back.
+priv fn strays(mut beats: Vec<Beat>, usual: f32, tempo: [f32]) {
+    let last: f32 = -100.0
+    if beats.len() < 9 { return }
+    for i: u64 in 4..beats.len() - 4 {
+        let whole = true
+        for j: u64 in i - 3..i + 5 { if beats[j].gap > usual * 2.2f32 || beats[j].gap <= 0.0f32 { whole = false } }
+        if whole {
+            let was = beats[i].at - beats[i - 4].at
+            let is_now = beats[i + 4].at - beats[i].at
+            let turn = std.f32.abs(std.f32.ln(is_now / was))
+            let end = tempo.len() - 1
+            let old = tempo[std.num.min(std.f32.max(beats[i].at - 4.0f32, 0.0f32).to_u64(), end)]
+            let new = tempo[std.num.min((beats[i].at + 5.0f32).to_u64(), end)]
+            let moved = old > 0.0f32 && new > 0.0f32 && std.f32.abs(std.f32.ln(new / old)) > 0.04f32 && std.f32.abs(std.f32.ln(new / old)) < 0.6f32
+            if moved && turn > 0.07f32 && beats[i].at - last > 4.0f32 {
+                last = beats[i].at
+                beats[i].kind = .Stray
+                beats[i].p = 0.0f32
+                beats[i].width = 0.034f32
+                beats[i].r = beats[i].r * 1.15f32
+                beats[i].t = -(beats[i].t + 2.0f32)
+            }
+        }
+    }
+}
+
+/// Mark drops: the bass comes back at least 7 dB stronger and stays. Five at most, the strongest.
+priv fn shocks(mut beats: Vec<Beat>, rows: [f32]) {
+    let n = beats.len()
+    let gain: Vec<f32> = Vec.filled<f32>(n, 0.0f32)
+    let end = (rows.len() / BANDS).to_f32() / FPS
+    let bass = arrhythm.listen.BASS
+    let whole = mean_db(rows, 0.0, end, bass)
+    for i: u64 in 0..n {
+        let at = beats[i].at
+        if at > 4.0f32 && at + 4.0f32 < end {
+            let after = mean_db(rows, at - 0.02f32, at + 3.5f32, bass)
+            let soon = mean_db(rows, at - 0.02f32, at + 0.5f32, bass)
+            let before = mean_db(rows, at - 3.5f32, at - 0.06f32, bass)
+            if after > whole - 1.0f32 && soon > after - 5.0f32 { gain[i] = after - std.f32.max(before, -60.0f32) }
+        }
+    }
+    for _round: u64 in 0..5 {
+        let top: u64 = 0
+        for i: u64 in 1..n { if gain[i] > gain[top] { top = i } }
+        if gain[top] < 7.0f32 { return }
+        let at = beats[top].at
+        beats[top].kind = .Shock
+        beats[top].r = 24.0f32 + 0.4f32 * std.f32.min(gain[top], 30.0f32)
+        for i: u64 in 0..n { if std.f32.abs(beats[i].at - at) < 12.0f32 { gain[i] = 0.0f32 } }
+    }
+}
+
+@inline
+priv fn hill(x: f32, width: f32) -> f32 {
+    let u = x / width
+    if u > 4.5f32 || u < -4.5f32 { 0.0f32 } else { std.f32.exp(-0.5f32 * u * u) }
+}
+
+/// The height of one beat, `x` seconds from its peak.
+priv fn wave(b: Beat, x: f32) -> f32 {
+    if b.kind == .Shock {
+        // The paddles: straight up, deep down, and a slow return.
+        if x < -0.012f32 { return 0.0 }
+        if x < 0.0f32 { return b.r * (1.0f32 + x / 0.012f32) }
+        if x < 0.028f32 { return b.r * (1.0f32 - 1.5f32 * x / 0.028f32) }
+        let y = x - 0.028f32
+        return -0.5f32 * b.r * std.f32.exp(-y * 9.0f32) * std.f32.cos(y * 9.0f32)
+    }
+    // Fast hearts have less time between waves.
+    let k = std.f32.clamp(std.f32.sqrt(b.room / 0.85f32), 0.5f32, 1.12f32)
+    let q = b.width * 1.25f32
+    let rise = if x < 0.32f32 * k { 0.05f32 * k } else { 0.034f32 * k }
+    b.p * hill(x + 0.165f32 * k, 0.022f32 * k)
+        - b.r * 0.09f32 * hill(x + q * 1.9f32, q * 0.6f32)
+        + b.r * hill(x, b.width)
+        - b.s * hill(x - q * 2.0f32, q * 0.8f32)
+        + b.t * hill(x - 0.32f32 * k, rise)
+}
+
+/// Draw the whole line, `RATE` points per second.
+pub fn trace(rows: [f32], pulse: arrhythm.pulse.Pulse, beats: [Beat], mut out: [f32]) {
+    let n = rows.len() / BANDS
+    for i: u64 in 0..out.len() { out[i] = 0.0f32 }
+    if n == 0 { return }
+    let kept: Vec<f32> = Vec.with_capacity<f32>(n)
+    let open: Vec<f32> = Vec.with_capacity<f32>(n)
+    let held = arrhythm.pulse.held(pulse.level, 10)
+    for t: u64 in 0..n {
+        kept.push(std.f32.max(pulse.level[t], pulse.floor))
+        open.push(if held[t] > pulse.floor { 1.0f32 } else { 0.0f32 })
+    }
+    let gate = arrhythm.pulse.smooth(open, 6)
+    let near = arrhythm.pulse.smooth(kept, if beats.len() > 0 { 45u64 } else { 7u64 })
+    let far = arrhythm.pulse.smooth(kept, 300)
+    let grain = arrhythm.pulse.smooth(pulse.attack, 1)
+    // With a pulse, loudness only makes the baseline breathe. Without one, it is the whole line.
+    let alive = beats.len() > 0
+    let tremor = if alive { 0.3f32 } else { 0.55f32 }
+    let first: u64 = 0
+    for i: u64 in 0..out.len() {
+        let time = i.to_f32() / RATE
+        let x = std.f32.min(time * FPS, (n - 1).to_f32())
+        let open_now = arrhythm.pulse.at(gate, x)
+        let now = arrhythm.pulse.at(near, x)
+        let lift = now - arrhythm.pulse.at(far, x)
+        let over = now - pulse.floor
+        let swell = if alive { std.f32.clamp(lift * 0.16f32, -2.5f32, 2.5f32) } else { over * 0.14f32 + 7.0f32 * std.f32.tanh(lift / 7.0f32) * std.f32.min(over / 14.0f32, 1.0f32) }
+        let calm: f32 = 1.0
+        let y: f32 = 0.0
+        while first < beats.len() && beats[first].at < time - 0.7f32 { first = first + 1 }
+        let j = first
+        while j < beats.len() && beats[j].at < time + 0.4f32 {
+            let dx = time - beats[j].at
+            y = y + wave(beats[j], dx)
+            calm = calm * (1.0f32 - 0.9f32 * hill(dx, 0.05f32))
+            j = j + 1
+        }
+        let shake = tremor * (arrhythm.pulse.at(grain, x) - 0.45f32) * calm
+        // Steps of 1/64 mm hide the last-digit differences between decoders.
+        out[i] = std.f32.round((y + swell + shake) * open_now * 64.0f32) / 64.0f32
+    }
+}
