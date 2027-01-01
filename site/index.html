@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' blob:; media-src blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Arrhythm</title>
+<meta name="description" content="Drop a song and see its electrocardiogram. The file never leaves your device.">
+<meta name="theme-color" content="#fbf6f2">
+<link rel="canonical" href="https://felipebossolani.github.io/arrhythm/">
+<link rel="alternate" hreflang="en" href="https://felipebossolani.github.io/arrhythm/?lang=en">
+<link rel="alternate" hreflang="pt-BR" href="https://felipebossolani.github.io/arrhythm/?lang=pt-BR">
+<link rel="alternate" hreflang="es" href="https://felipebossolani.github.io/arrhythm/?lang=es">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Arrhythm">
+<meta property="og:description" content="Drop a song and see its electrocardiogram. The file never leaves your device.">
+<meta property="og:url" content="https://felipebossolani.github.io/arrhythm/">
+<meta property="og:image" content="https://felipebossolani.github.io/arrhythm/card.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="An electrocardiogram drawn from a song, on pink ECG paper">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:creator" content="@felipebossolani">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/b612-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="arrhythm.css">
+<script type="module" src="js/app.js"></script>
+</head>
+<body data-stage="idle">
+<header>
+  <h1>Arrhythm</h1>
+  <nav id="languages">
+    <button type="button" data-lang="en" lang="en">English</button>
+    <button type="button" data-lang="pt-BR" lang="pt-BR">Português</button>
+    <button type="button" data-lang="es" lang="es">Español</button>
+  </nav>
+</header>
+<main>
+  <section id="live">
+    <div id="readout"><span id="rate"></span><span id="time"></span></div>
+    <canvas id="strip" role="img"></canvas>
+    <div id="desk">
+      <div id="intake">
+        <p id="lead" data-t="lead"></p>
+        <p><button type="button" id="choose" class="main" data-t="choose"></button><span id="local" data-t="local"></span></p>
+        <p id="samples"><span data-t="samples"></span>
+          <span class="piece"><button type="button" data-piece="0">Sinus Rush</button>, <i data-t="sample0"></i></span>
+          <span class="piece"><button type="button" data-piece="1">Bedside</button>, <i data-t="sample1"></i></span>
+          <span class="piece"><button type="button" data-piece="2">Ward at Night</button>, <i data-t="sample2"></i></span>
+        </p>
+      </div>
+      <div id="controls">
+        <button type="button" id="toggle" class="main"></button>
+        <input type="range" id="seek" min="0" max="1" step="0.1" value="0">
+        <button type="button" id="finish" data-t="toPoster"></button>
+        <button type="button" id="scratch"></button>
+      </div>
+      <p id="message" role="status"></p>
+    </div>
+  </section>
+  <section id="chart" hidden>
+    <div id="sheet"></div>
+    <div id="report">
+      <div id="reading" aria-live="polite"></div>
+      <p id="naming">
+        <label for="title" data-t="title"></label>
+        <input id="title" type="text" maxlength="80" autocomplete="off" spellcheck="false">
+        <button type="button" id="usefile" data-t="useFile"></button>
+      </p>
+      <p id="counting"><span data-t="countHint"></span>
+        <button type="button" data-scale="1" data-t="half"></button>
+        <button type="button" data-scale="2" data-t="double"></button>
+        <button type="button" data-scale="0" data-t="auto"></button>
+      </p>
+      <p class="acts">
+        <button type="button" id="save" class="main" data-t="save"></button>
+        <button type="button" id="print" data-t="print"></button>
+      </p>
+      <p class="acts"><button type="button" id="video" data-t="video"></button><span id="videonote"></span></p>
+      <p class="acts" id="ways">
+        <button type="button" id="send" data-t="share"></button>
+        <span id="links"><span data-t="shareOn"></span> <a id="x" target="_blank" rel="noopener">X</a> <a id="whatsapp" target="_blank" rel="noopener">WhatsApp</a> <a id="email" data-t="email"></a></span>
+      </p>
+      <p class="acts">
+        <button type="button" id="again" data-t="again"></button>
+        <button type="button" id="another" data-t="another"></button>
+      </p>
+    </div>
+  </section>
+</main>
+<footer>
+  <p><span data-t="createdBy"></span> Felipe Bossolani: <a href="https://x.com/felipebossolani">X</a>, <a href="https://github.com/felipebossolani">GitHub</a>. <a href="https://github.com/felipebossolani/arrhythm" data-t="source"></a>.</p>
+  <p data-t="note"></p>
+</footer>
+<input type="file" id="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.opus" hidden>
+</body>
+</html>
