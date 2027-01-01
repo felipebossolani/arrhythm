@@ -1,0 +1,20 @@
+.blood/
+.notes/
+.claude/
+reference/
+private-samples/
+node_modules/
+dist/
+test-results/
+*.log
+.DS_Store
+# No music in the repository. The pieces are generated, never stored.
+*.mp3
+*.m4a
+*.aac
+*.flac
+*.ogg
+*.opus
+*.wav
+*.aif
+*.aiff
