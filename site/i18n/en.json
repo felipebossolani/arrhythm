@@ -4,6 +4,7 @@
   "lead": "Drop a song. Get its electrocardiogram.",
   "choose": "Choose a file",
   "local": "The file never leaves this device.",
+  "youtube": "Song only on YouTube? This page does not open links. Search Google or ask an AI assistant for an online audio extractor, then bring the file. Mind the rights to the song.",
   "samples": "Nothing at hand? Examine one of ours:",
   "sample0": "drum and bass",
   "sample1": "slow piano",

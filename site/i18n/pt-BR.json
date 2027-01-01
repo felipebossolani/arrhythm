@@ -4,6 +4,7 @@
   "lead": "Solte uma música. Sai o eletrocardiograma dela.",
   "choose": "Escolher arquivo",
   "local": "O arquivo não sai deste aparelho.",
+  "youtube": "A música só está no YouTube? Esta página não abre links. Procure no Google ou pergunte a um agente de IA por uma plataforma online de extração de áudio e traga o arquivo. Atenção aos direitos da música.",
   "samples": "Sem música por perto? Examine uma das nossas:",
   "sample0": "drum and bass",
   "sample1": "piano lento",

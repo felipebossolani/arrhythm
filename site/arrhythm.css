@@ -37,6 +37,7 @@ main { flex: 1; display: flex; flex-direction: column; justify-content: center }
 #samples i { font-style: normal; color: var(--soft) }
 .piece { white-space: nowrap }
 #samples button { padding: 6px 0 }
+#youtube { margin-top: 18px; max-width: 92ch; color: var(--soft) }
 
 #controls { display: none; align-items: center; gap: 26px }
 [data-stage=play] #controls { display: flex }

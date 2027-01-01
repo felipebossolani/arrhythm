@@ -19,6 +19,7 @@
 - MP4 where the browser can encode it, WebM where it cannot, with a warning that WhatsApp and X may refuse it.
 
 **Page**
+- No YouTube links: reading one needs a server, and there is none. A short note tells people to find an extractor themselves and names no service.
 - Files up to 10 minutes: one song, not a set, and small enough to fit in a phone's memory.
 - A content security policy forbids the page to talk to any other site, and a test watches every request.
 - B612 was drawn for aircraft cockpits. It reads like an instrument, and its license is open.
