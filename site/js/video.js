@@ -43,8 +43,9 @@ async function sound(buffer, from) {
     if (!(await AudioEncoder.isConfigSupported(config).catch(() => null))?.supported) continue
     const samples = []
     let description, failed
+    // Packets have a fixed length in both formats. Safari reports the length of the whole sound instead.
     const encoder = new AudioEncoder({
-      output(chunk, meta) { description ??= meta?.decoderConfig?.description; const data = new Uint8Array(chunk.byteLength); chunk.copyTo(data); samples.push({ data, duration: Math.round((chunk.duration ?? (codec === 'opus' ? 20000 : 21333)) * rate / 1e6), key: true }) },
+      output(chunk, meta) { description ??= meta?.decoderConfig?.description; const data = new Uint8Array(chunk.byteLength); chunk.copyTo(data); samples.push({ data, duration: codec === 'opus' ? 960 : 1024, key: true }) },
       error(e) { failed = e },
     })
     encoder.configure(config)
